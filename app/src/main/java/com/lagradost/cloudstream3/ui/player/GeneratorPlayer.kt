@@ -72,7 +72,6 @@ import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.observe
 import com.lagradost.cloudstream3.mvvm.observeNullable
-import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.subtitles.AbstractSubtitleEntities
 import com.lagradost.cloudstream3.subtitles.AbstractSubtitleEntities.SubtitleSearch
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.subtitleProviders
@@ -212,7 +211,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         val headers = extractorLink?.headers ?: emptyMap()
         val subtitleUrl = currentSelectedSubtitles?.url
 
-        safe {
+        try {
             PlayerDlnaBridge.cast(
                 context = ctx,
                 url = streamUrl,
@@ -220,6 +219,9 @@ class GeneratorPlayer : FullScreenPlayer() {
                 headers = headers,
                 subtitleUrl = subtitleUrl
             )
+        } catch (t: Throwable) {
+            logError(t)
+            showToast("DLNA cast start nahi ho paya", Toast.LENGTH_SHORT)
         }
     }
 
@@ -785,19 +787,23 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     private fun openSubPicker() {
-        subsPathPicker.launchSafe(
-            arrayOf(
-                "text/plain",
-                "text/str",
-                "application/octet-stream",
-                MimeTypes.TEXT_UNKNOWN,
-                MimeTypes.TEXT_VTT,
-                MimeTypes.TEXT_SSA,
-                MimeTypes.APPLICATION_TTML,
-                MimeTypes.APPLICATION_MP4VTT,
-                MimeTypes.APPLICATION_SUBRIP,
+        try {
+            subsPathPicker.launch(
+                arrayOf(
+                    "text/plain",
+                    "text/str",
+                    "application/octet-stream",
+                    MimeTypes.TEXT_UNKNOWN,
+                    MimeTypes.TEXT_VTT,
+                    MimeTypes.TEXT_SSA,
+                    MimeTypes.APPLICATION_TTML,
+                    MimeTypes.APPLICATION_MP4VTT,
+                    MimeTypes.APPLICATION_SUBRIP,
+                )
             )
-        )
+        } catch (t: Throwable) {
+            logError(t)
+        }
     }
 
     @MainThread
@@ -820,9 +826,9 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private val subsPathPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            safe {
-                if (uri == null) return@safe
-                val ctx = context ?: CloudStreamApp.context ?: return@safe
+            try {
+                if (uri == null) return@registerForActivityResult
+                val ctx = context ?: CloudStreamApp.context ?: return@registerForActivityResult
                 ctx.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -840,6 +846,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                     null
                 )
                 addAndSelectSubtitles(subtitleData)
+            } catch (t: Throwable) {
+                logError(t)
             }
         }
 
@@ -923,10 +931,12 @@ class GeneratorPlayer : FullScreenPlayer() {
                 var shouldDismiss = true
 
                 binding.subtitleSettingsBtt.setOnClickListener {
-                    safe {
+                    try {
                         val subtitlesFragment = SubtitlesFragmentDialog2()
                         subtitlesFragment.systemBarsAddPadding = true
                         subtitlesFragment.show(this.parentFragmentManager, "SubtitleSettings")
+                    } catch (t: Throwable) {
+                        logError(t)
                     }
                 }
 
@@ -1595,8 +1605,10 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     private fun autoSelectSubtitles() {
-        safe {
+        try {
             if (!autoSelectFromSettings()) autoSelectFromDownloads()
+        } catch (t: Throwable) {
+            logError(t)
         }
     }
 
@@ -2127,13 +2139,15 @@ class GeneratorPlayer : FullScreenPlayer() {
                 }
             }
 
-            safe {
+            try {
                 if (!isPlayerActive.get() && viewModel.state.links.any { link ->
                         getLinkPriority(currentQualityProfile, link.first) >= QualityDataHelper.AUTO_SKIP_PRIORITY
                     }
                 ) {
                     startPlayer()
                 }
+            } catch (t: Throwable) {
+                logError(t)
             }
 
             if (turnVisible && wasGone) {
