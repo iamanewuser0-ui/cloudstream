@@ -197,27 +197,33 @@ class GeneratorPlayer : FullScreenPlayer() {
             }
 
     private fun castCurrentVideoToDlna() {
-        val ctx = context ?: return
+        val act = activity ?: return
         val extractorLink = currentSelectedLink?.first
         val uriData = currentSelectedLink?.second
-        val streamUrl = extractorLink?.url ?: uriData?.uri?.toString()
-        if (streamUrl.isNullOrBlank()) {
-            showToast("DLNA ke liye video link nahi mila", Toast.LENGTH_SHORT)
-            return
-        }
         val title = getPlayerVideoTitle().ifBlank {
-            extractorLink?.name ?: uriData?.name ?: "Video"
+            extractorLink?.name ?: uriData?.name ?: "CloudStream"
         }
-        val headers = extractorLink?.headers ?: emptyMap()
-        val subtitleUrl = currentSelectedSubtitles?.url
 
         try {
-            PlayerDlnaBridge.cast(
-                context = ctx,
-                url = streamUrl,
-                title = title,
-                headers = headers,
-                subtitleUrl = subtitleUrl
+            if (extractorLink != null) {
+                PlayerDlnaBridge.castExtractorLink(
+                    activity = act,
+                    link = extractorLink,
+                    title = title
+                )
+                return
+            }
+
+            val streamUrl = uriData?.uri?.toString()
+            if (streamUrl.isNullOrBlank()) {
+                showToast("DLNA ke liye video link nahi mila", Toast.LENGTH_SHORT)
+                return
+            }
+
+            PlayerDlnaBridge.castRawStream(
+                activity = act,
+                streamUrl = streamUrl,
+                title = title
             )
         } catch (t: Throwable) {
             logError(t)
