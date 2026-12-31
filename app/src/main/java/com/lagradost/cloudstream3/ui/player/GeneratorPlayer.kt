@@ -81,7 +81,6 @@ import com.lagradost.cloudstream3.ui.player.CS3IPlayer.Companion.preferredAudioT
 import com.lagradost.cloudstream3.ui.player.CustomDecoder.Companion.updateForcedEncoding
 import com.lagradost.cloudstream3.ui.player.PlayerSubtitleHelper.Companion.toSubtitleMimeType
 import com.lagradost.cloudstream3.ui.player.source_priority.LinkSource
-import com.lagradost.cloudstream3.ui.player.source_priority.ProfileSettings
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityDataHelper.getLinkPriority
 import com.lagradost.cloudstream3.ui.player.source_priority.QualityProfileDialog
@@ -99,9 +98,7 @@ import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
-import com.lagradost.cloudstream3.ui.settings.SettingsFragmentScreen.launchSafe
 import com.lagradost.cloudstream3.ui.subtitles.SUBTITLE_AUTO_SELECT_KEY
-import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment.Companion.getAutoSelectLanguageTagIETF
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragmentDialog2
 import com.lagradost.cloudstream3.utils.AppContextUtils.getShortSeasonText
@@ -174,14 +171,13 @@ class GeneratorPlayer : FullScreenPlayer() {
             get() = subsProviders.isNotEmpty()
     }
 
-
     private var limitTitle = 0
     private var showTitle = false
     private var showName = false
     private var showResolution = false
     private var showMediaInfo = false
 
-    private lateinit var viewModel: PlayerGeneratorViewModel //by activityViewModels()
+    private lateinit var viewModel: PlayerGeneratorViewModel
     private lateinit var sync: SyncViewModel
 
     private var currentSelectedLink: Pair<ExtractorLink?, ExtractorUri?>? = null
@@ -190,23 +186,52 @@ class GeneratorPlayer : FullScreenPlayer() {
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 
     private var isPlayerActive: AtomicBoolean = AtomicBoolean(false)
-    private var isNextEpisode: Boolean = false // this is used to reset the watch time
+    private var isNextEpisode: Boolean = false
 
-    private var preferredAutoSelectSubtitles: String? = null // null means do nothing, "" means none
+    private var preferredAutoSelectSubtitles: String? = null
     private val allMeta: List<ResultEpisode>?
         get() = viewModel.state.generatorState?.allMeta?.filterIsInstance<ResultEpisode>()
             ?.map { episode ->
-                // Refresh all the episodes watch duration
                 getViewPos(episode.id)?.let { data ->
                     episode.copy(position = data.position, duration = data.duration)
                 } ?: episode
             }
 
+    private fun castCurrentVideoToDlna() {
+        val ctx = context ?: return
+        val extractorLink = currentSelectedLink?.first
+        val uriData = currentSelectedLink?.second
+        val streamUrl = extractorLink?.url ?: uriData?.uri?.toString()
+        if (streamUrl.isNullOrBlank()) {
+            showToast("DLNA ke liye video link nahi mila", Toast.LENGTH_SHORT)
+            return
+        }
+        val title = getPlayerVideoTitle().ifBlank {
+            extractorLink?.name ?: uriData?.name ?: "Video"
+        }
+        val headers = extractorLink?.headers ?: emptyMap()
+        val subtitleUrl = currentSelectedSubtitles?.url
+
+        safe {
+            PlayerDlnaBridge.cast(
+                context = ctx,
+                url = streamUrl,
+                title = title,
+                headers = headers,
+                subtitleUrl = subtitleUrl
+            )
+        }
+    }
+
+    override fun onCastDlna() {
+        onPlayerInteraction()
+        castCurrentVideoToDlna()
+    }
+
     private fun setSubtitles(subtitle: SubtitleData?, userInitiated: Boolean): Boolean {
-        // If subtitle is changed and user initiated -> Save the language
         if (subtitle != currentSelectedSubtitles && userInitiated) {
             val subtitleLanguageTagIETF = if (subtitle == null) {
-                "" // -> No Subtitles
+                ""
             } else {
                 subtitle.getIETF_tag()
             }
@@ -219,7 +244,6 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         currentSelectedSubtitles = subtitle
-        //Log.i(TAG, "setSubtitles = $subtitle")
         return player.setPreferredSubtitles(subtitle)
     }
 
@@ -231,8 +255,6 @@ class GeneratorPlayer : FullScreenPlayer() {
         val tracks = player.getVideoTracks()
         playerBinding?.playerTracksBtt?.isVisible =
             tracks.allVideoTracks.size > 1 || tracks.allAudioTracks.size > 1
-        // Only set the preferred language if it is available.
-        // Otherwise, it may give some users audio track init failed!
         if (tracks.allAudioTracks.any { it.language == preferredAudioTrackLanguage }) {
             player.setPreferredAudioTrack(preferredAudioTrackLanguage)
         }
@@ -247,7 +269,6 @@ class GeneratorPlayer : FullScreenPlayer() {
             if (autoSkipJob?.isActive == true) {
                 declinedTimestamp = shownTimestamp
                 cancelAutoSkipCountdown()
-                // The countdown no longer hides the button, so schedule it
                 scheduleHideSkipButton(4000L)
             }
         }
@@ -280,7 +301,6 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
     }
 
-    // https://github.com/androidx/media/blob/main/libraries/ui/src/main/java/androidx/media3/ui/PlayerNotificationManager.java#L1517
     private fun createBroadcastIntent(
         action: String,
         context: Context,
@@ -310,20 +330,13 @@ class GeneratorPlayer : FullScreenPlayer() {
             .setMediaDescriptionAdapter(object : MediaDescriptionAdapter {
                 override fun getCurrentContentTitle(player: Player): CharSequence {
                     return when (val meta = currentMeta) {
-                        is ResultEpisode -> {
-                            meta.headerName
-                        }
-
-                        is ExtractorUri -> {
-                            meta.headerName ?: meta.name
-                        }
-
+                        is ResultEpisode -> meta.headerName
+                        is ExtractorUri -> meta.headerName ?: meta.name
                         else -> null
                     } ?: "Unknown"
                 }
 
                 override fun createCurrentContentIntent(player: Player): PendingIntent? {
-                    // Open the app without creating a new task to resume playback seamlessly
                     return PendingIntentCompat.getActivity(
                         context,
                         0,
@@ -335,18 +348,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 override fun getCurrentContentText(player: Player): CharSequence? {
                     return when (val meta = currentMeta) {
-                        is ResultEpisode -> {
-                            meta.name
-                        }
-
-                        is ExtractorUri -> {
-                            if (meta.headerName == null) {
-                                null
-                            } else {
-                                meta.name
-                            }
-                        }
-
+                        is ResultEpisode -> meta.name
+                        is ExtractorUri -> if (meta.headerName == null) null else meta.name
                         else -> null
                     }
                 }
@@ -357,13 +360,9 @@ class GeneratorPlayer : FullScreenPlayer() {
                 ): Bitmap? {
                     ioSafe {
                         val url = when (val meta = currentMeta) {
-                            is ResultEpisode -> {
-                                meta.poster
-                            }
-
+                            is ResultEpisode -> meta.poster
                             else -> null
                         }
-                        // if we have a poster url try with it first
                         if (url != null) {
                             val urlBitmap = context.getImageBitmapFromUrl(url)
                             if (urlBitmap != null) {
@@ -372,7 +371,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                             }
                         }
 
-                        // retry several times with a preview in case the preview generator is slow
                         repeat(10) {
                             val preview = this@GeneratorPlayer.player.getPreview(0.5f)
                             if (preview != null) {
@@ -382,12 +380,9 @@ class GeneratorPlayer : FullScreenPlayer() {
                             delay(1000L)
                         }
                     }
-
-                    // return null as we want to use the callback
                     return null
                 }
             }).setCustomActionReceiver(object : PlayerNotificationManager.CustomActionReceiver {
-                // we have to use a custom action for stop if we want to exit the player instead of just stopping playback
                 override fun createCustomActions(
                     context: Context,
                     instanceId: Int
@@ -408,9 +403,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 override fun onCustomAction(player: Player, action: String, intent: Intent) {
                     when (action) {
-                        STOP_ACTION -> {
-                            exitPlayer()
-                        }
+                        STOP_ACTION -> exitPlayer()
                     }
                 }
             })
@@ -423,26 +416,16 @@ class GeneratorPlayer : FullScreenPlayer() {
             .setNextActionIconResourceId(R.drawable.ic_baseline_skip_next_24)
             .setPreviousActionIconResourceId(R.drawable.baseline_skip_previous_24)
             .build().apply {
-                setColorized(true) // Color
-                setUseChronometer(true) // Seekbar
-
-                // Don't show the prev episode button
+                setColorized(true)
+                setUseChronometer(true)
                 setUsePreviousAction(false)
                 setUsePreviousActionInCompactView(false)
-
-                // Don't show the next episode button
                 setUseNextAction(false)
                 setUseNextActionInCompactView(false)
-
-                // Show the skip 30s in both modes
                 setUseFastForwardAction(true)
                 setUseFastForwardActionInCompactView(true)
-
-                // Only show rewind in expanded
                 setUseRewindAction(true)
                 setUseFastForwardActionInCompactView(false)
-
-                // Use custom stop action
                 setUseStopAction(false)
             }
             .also { cachedPlayerNotificationManager = it }
@@ -451,14 +434,12 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun playerUpdated(player: Any?) {
         super.playerUpdated(player)
 
-        // Cancel the notification when released
         if (player == null) {
             cachedPlayerNotificationManager?.setPlayer(null)
             cachedPlayerNotificationManager = null
             return
         }
 
-        // setup the notification when starting the player
         if (player is ExoPlayer) {
             val ctx = context ?: return
             getMediaNotification(ctx).apply {
@@ -488,22 +469,17 @@ class GeneratorPlayer : FullScreenPlayer() {
             playerBinding?.downloadedProgressText.setText(
                 txt(
                     R.string.download_size_format,
-                    android.text.format.Formatter.formatShortFileSize(
-                        context,
-                        event.downloadedBytes
-                    ),
+                    android.text.format.Formatter.formatShortFileSize(context, event.downloadedBytes),
                     android.text.format.Formatter.formatShortFileSize(context, event.totalBytes)
                 )
             )
             val downloadSpeed =
                 android.text.format.Formatter.formatShortFileSize(context, event.downloadSpeed)
             playerBinding?.downloadedProgressSpeedText?.text =
-                    // todo string fmt
                 event.connections?.let { connections ->
                     "%s/s - %d Connections".format(downloadSpeed, connections)
                 } ?: downloadSpeed
 
-            // don't display when done
             playerBinding?.downloadedProgressSpeedText?.isGone =
                 event.downloadedBytes != 0L && event.downloadedBytes - 1024 >= event.totalBytes
         }
@@ -512,7 +488,6 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun loadLink(link: VideoLink?, sameEpisode: Boolean) {
         if (link == null) return
         isPlayerActive.set(true)
-        // manage UI
         binding?.playerLoadingOverlay?.isVisible = false
         val isTorrent =
             link.first?.type == ExtractorLinkType.MAGNET || link.first?.type == ExtractorLinkType.TORRENT
@@ -525,17 +500,13 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         showDownloadProgress(DownloadEvent(0, 0, 0, null))
 
-        // uiReset() // Removed due to UX
-
         currentSelectedLink = link
-        //  setEpisodes(viewModel.getAllMeta() ?: emptyList())
         setPlayerDimen(null)
         setTitle()
         if (!sameEpisode)
             hasRequestedStamps = false
 
         loadExtractorJob(link.first)
-        // load player
         context?.let { ctx ->
             val (url, uri) = link
             val subtitles = viewModel.state.subtitles
@@ -556,9 +527,8 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         if (!sameEpisode) {
-            player.addTimeStamps(emptyList()) // clear stamps
+            player.addTimeStamps(emptyList())
             resetSkipButton()
-            // Resets subtitle delay, as we watch some other content
             player.setSubtitleOffset(0)
         }
     }
@@ -620,22 +590,14 @@ class GeneratorPlayer : FullScreenPlayer() {
         val layout = R.layout.sort_bottom_single_choice_double_text
         val arrayAdapter =
             object : ArrayAdapter<AbstractSubtitleEntities.SubtitleEntity>(dialog.context, layout) {
-                fun setHearingImpairedIcon(
-                    imageViewEnd: ImageView?, position: Int
-                ) {
+                fun setHearingImpairedIcon(imageViewEnd: ImageView?, position: Int) {
                     if (imageViewEnd == null) return
                     val isHearingImpaired =
                         currentSubtitles.getOrNull(position)?.isHearingImpaired ?: false
 
                     val drawableEnd = if (isHearingImpaired) {
-                        ContextCompat.getDrawable(
-                            context, R.drawable.ic_baseline_hearing_24
-                        )?.apply {
-                            setTint(
-                                ContextCompat.getColor(
-                                    context, R.color.textColor
-                                )
-                            )
+                        ContextCompat.getDrawable(context, R.drawable.ic_baseline_hearing_24)?.apply {
+                            setTint(ContextCompat.getColor(context, R.color.textColor))
                         }
                     } else null
 
@@ -644,41 +606,32 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                     val view = convertView ?: LayoutInflater.from(context).inflate(layout, null)
-
                     val item = getItem(position)
-
                     val mainTextView = view.findViewById<TextView>(R.id.main_text)
                     val secondaryTextView = view.findViewById<TextView>(R.id.secondary_text)
                     val drawableEnd = view.findViewById<ImageView>(R.id.drawable_end)
 
                     mainTextView?.text = item?.let { getName(it, false) }
-
-                    val language =
-                        item?.let { fromTagToLanguageName(it.lang) ?: it.lang } ?: ""
+                    val language = item?.let { fromTagToLanguageName(it.lang) ?: it.lang } ?: ""
                     val providerSuffix =
                         if (isSingleProvider || item == null) "" else " · ${item.source}"
                     @SuppressLint("SetTextI18n")
                     secondaryTextView?.text = language + providerSuffix
-
                     setHearingImpairedIcon(drawableEnd, position)
                     return view
                 }
             }
 
         dialog.show()
-        binding.cancelBtt.setOnClickListener {
-            dialog.dismissSafe()
-        }
+        binding.cancelBtt.setOnClickListener { dialog.dismissSafe() }
 
         binding.subtitleAdapter.choiceMode = AbsListView.CHOICE_MODE_SINGLE
         binding.subtitleAdapter.adapter = arrayAdapter
-
         binding.subtitleAdapter.setOnItemClickListener { _, _, position, _ ->
             currentSubtitle = currentSubtitles.getOrNull(position) ?: return@setOnItemClickListener
         }
 
         var currentLanguageTagIETF: String = getAutoSelectLanguageTagIETF()
-
 
         fun setSubtitlesList(list: List<AbstractSubtitleEntities.SubtitleEntity>) {
             currentSubtitles = list
@@ -687,15 +640,12 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         val currentTempMeta = getMetaData()
-
-        // bruh idk why it is not correct
         val color =
             ColorStateList.valueOf(context.colorFromAttribute(androidx.appcompat.R.attr.colorAccent))
         binding.searchLoadingBar.progressTintList = color
         binding.searchLoadingBar.indeterminateTintList = color
 
         observeNullable(viewModel.currentSubtitleYear) {
-            // When year is changed search again
             binding.subtitlesSearch.setQuery(binding.subtitlesSearch.query, true)
             binding.yearBtt.text = it?.toString() ?: txt(R.string.none).asString(context)
         }
@@ -704,27 +654,19 @@ class GeneratorPlayer : FullScreenPlayer() {
             val none = txt(R.string.none).asString(context)
             val currentYear = Calendar.getInstance().get(Calendar.YEAR)
             val earliestYear = 1900
-
             val years = (currentYear downTo earliestYear).toList()
-            val options = listOf(none) + years.map {
-                it.toString()
-            }
-
+            val options = listOf(none) + years.map { it.toString() }
             val selectedIndex = viewModel.currentSubtitleYear.value
-                ?.let {
-                    // + 1 since none also takes a space
-                    years.indexOf(it) + 1
-                }
+                ?.let { years.indexOf(it) + 1 }
                 ?.takeIf { it >= 0 } ?: 0
 
             activity?.showDialog(
                 options,
                 selectedIndex,
                 txt(R.string.year).asString(context),
-                true, {
-                }, { index ->
-                    viewModel.setSubtitleYear(years.getOrNull(index - 1))
-                }
+                true,
+                {},
+                { index -> viewModel.setSubtitleYear(years.getOrNull(index - 1)) }
             )
         }
 
@@ -733,30 +675,22 @@ class GeneratorPlayer : FullScreenPlayer() {
             override fun onQueryTextSubmit(query: String?): Boolean {
                 binding.searchLoadingBar.show()
                 ioSafe {
-                    val search =
-                        SubtitleSearch(
-                            query = query ?: return@ioSafe,
-                            imdbId = loadResponse?.getImdbId(),
-                            tmdbId = loadResponse?.getTMDbId()?.toIntOrNull(),
-                            malId = loadResponse?.getMalId()?.toIntOrNull(),
-                            aniListId = loadResponse?.getAniListId()?.toIntOrNull(),
-                            epNumber = currentTempMeta.episode,
-                            seasonNumber = currentTempMeta.season,
-                            lang = currentLanguageTagIETF.ifBlank { null },
-                            year = viewModel.currentSubtitleYear.value
-                        )
+                    val search = SubtitleSearch(
+                        query = query ?: return@ioSafe,
+                        imdbId = loadResponse?.getImdbId(),
+                        tmdbId = loadResponse?.getTMDbId()?.toIntOrNull(),
+                        malId = loadResponse?.getMalId()?.toIntOrNull(),
+                        aniListId = loadResponse?.getAniListId()?.toIntOrNull(),
+                        epNumber = currentTempMeta.episode,
+                        seasonNumber = currentTempMeta.season,
+                        lang = currentLanguageTagIETF.ifBlank { null },
+                        year = viewModel.currentSubtitleYear.value
+                    )
 
-                    // TODO Make ui a lot better, like search with tabs
                     val results = providers.amap {
                         when (val response = Resource.fromResult(it.search(search))) {
-                            is Resource.Success -> {
-                                response.value
-                            }
-
-                            is Resource.Loading -> {
-                                emptyList()
-                            }
-
+                            is Resource.Success -> response.value
+                            is Resource.Loading -> emptyList()
                             is Resource.Failure -> {
                                 showToast(response.errorString)
                                 emptyList()
@@ -764,8 +698,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                         }
                     }
                     val max = results.maxOfOrNull { it.size } ?: return@ioSafe
-
-                    // very ugly
                     val items = ArrayList<AbstractSubtitleEntities.SubtitleEntity>()
                     val arrays = results.size
                     for (index in 0 until max) {
@@ -774,28 +706,21 @@ class GeneratorPlayer : FullScreenPlayer() {
                         }
                     }
 
-                    // ugly ik
                     activity?.runOnUiThread {
                         setSubtitlesList(items)
                         binding.searchLoadingBar.hide()
                     }
                 }
-
                 return true
             }
 
-            override fun onQueryTextChange(newText: String?): Boolean {
-                return true
-            }
+            override fun onQueryTextChange(newText: String?): Boolean = true
         })
 
         binding.searchFilter.setOnClickListener { view ->
-            val languagesTagName =
-                languages
-                    .map { Pair(it.IETF_tag, it.nameNextToFlagEmoji()) }
-                    .sortedBy {
-                        it.second.substringAfter("\u00a0").lowercase()
-                    } // name ignoring flag emoji
+            val languagesTagName = languages
+                .map { Pair(it.IETF_tag, it.nameNextToFlagEmoji()) }
+                .sortedBy { it.second.substringAfter("\u00a0").lowercase() }
             val (langTagsIETF, langNames) = languagesTagName.unzip()
 
             activity?.showDialog(
@@ -804,44 +729,38 @@ class GeneratorPlayer : FullScreenPlayer() {
                 view?.context?.getString(R.string.subs_subtitle_languages)
                     ?: return@setOnClickListener,
                 true,
-                { }) { index ->
+                {}
+            ) { index ->
                 currentLanguageTagIETF = langTagsIETF[index]
                 binding.subtitlesSearch.setQuery(binding.subtitlesSearch.query, true)
             }
         }
 
         binding.applyBtt.setOnClickListener {
-            val currentSubtitle = currentSubtitle
-            if (currentSubtitle == null) {
+            val selectedSub = currentSubtitle ?: run {
                 dialog.dismissSafe()
                 return@setOnClickListener
             }
-
-            val api = providers.firstOrNull { it.idPrefix == currentSubtitle.idPrefix }
-            if (api == null) {
+            val api = providers.firstOrNull { it.idPrefix == selectedSub.idPrefix } ?: run {
                 dialog.dismissSafe()
                 return@setOnClickListener
             }
 
             binding.applyBtt.showProgress()
             ioSafe {
-                val apiResource =
-                    Resource.fromResult(api.resource(currentSubtitle))
+                val apiResource = Resource.fromResult(api.resource(selectedSub))
                 binding.applyBtt.hideProgress()
                 when (apiResource) {
                     is Resource.Success -> {
                         val subtitles = apiResource.value.getSubtitles().map { resource ->
                             SubtitleData(
-                                originalName = resource.name ?: getName(
-                                    currentSubtitle,
-                                    true
-                                ),
+                                originalName = resource.name ?: getName(selectedSub, true),
                                 nameSuffix = "",
                                 url = resource.url,
                                 origin = resource.origin,
                                 mimeType = resource.url.toSubtitleMimeType(),
-                                headers = currentSubtitle.headers,
-                                languageCode = currentSubtitle.lang
+                                headers = selectedSub.headers,
+                                languageCode = selectedSub.lang
                             )
                         }
                         if (subtitles.isEmpty()) {
@@ -854,25 +773,15 @@ class GeneratorPlayer : FullScreenPlayer() {
                         }
                     }
 
-                    is Resource.Failure -> {
-                        showToast(apiResource.errorString)
-                    }
-
-                    is Resource.Loading -> {
-                        // not possible
-                    }
+                    is Resource.Failure -> showToast(apiResource.errorString)
+                    is Resource.Loading -> Unit
                 }
             }
         }
 
-        dialog.setOnDismissListener {
-            dismissCallback.invoke()
-        }
-
+        dialog.setOnDismissListener { dismissCallback.invoke() }
         dialog.show()
         binding.subtitlesSearch.setQuery(currentTempMeta.name, true)
-        //TODO: Set year text from currently loaded movie on Player
-        //dialog.subtitles_search_year?.setText(currentTempMeta.year)
     }
 
     private fun openSubPicker() {
@@ -892,51 +801,35 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     @MainThread
-    private fun addAndSelectSubtitles(
-        vararg subtitleData: SubtitleData
-    ) {
+    private fun addAndSelectSubtitles(vararg subtitleData: SubtitleData) {
         if (subtitleData.isEmpty()) return
         val ctx = context ?: return
         val selectedSubtitle = subtitleData.first()
         viewModel.addSubtitles(subtitleData.toSet())
-
-        // this is used instead of observe(viewModel._currentSubs), because observe is too slow
         player.setActiveSubtitles(viewModel.state.subtitles)
-
-        // Save current time as to not reset player to 00:00
         player.saveData()
         player.reloadPlayer(ctx)
-
         setSubtitles(selectedSubtitle, false)
-
         selectSourceDialog?.dismissSafe()
         selectSourceDialog = null
-
         showToast(
             String.format(ctx.getString(R.string.player_loaded_subtitles), selectedSubtitle.name),
             Toast.LENGTH_LONG
         )
     }
 
-    // Open file picker
     private val subsPathPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             safe {
-                // It lies, it can be null if file manager quits.
                 if (uri == null) return@safe
                 val ctx = context ?: CloudStreamApp.context ?: return@safe
-                // RW perms for the path
                 ctx.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
-
                 val file = SafeFile.fromUri(ctx, uri)
                 val fileName = file?.name()
-                println("Loaded subtitle file. Selected URI path: $uri - Name: $fileName")
-                // DO NOT REMOVE THE FILE EXTENSION FROM NAME, IT'S NEEDED FOR MIME TYPES
                 val name = fileName ?: uri.toString()
-
                 val subtitleData = SubtitleData(
                     name,
                     "",
@@ -946,53 +839,26 @@ class GeneratorPlayer : FullScreenPlayer() {
                     emptyMap(),
                     null
                 )
-
                 addAndSelectSubtitles(subtitleData)
             }
         }
 
-    /** Will toast both when an error is found and when a subtitle is selected,
-     * so only use from a user click and not a background process */
     private fun addFirstSub(query: SubtitleSearch) =
         viewModel.viewModelScope.launch {
-            // async should not have a race condition if they are on the same group
             var hasSelectASubtitle = false
-
-            // first come first served with these subtitles
-            // we might want to change it to prefer different sources when used multiple times,
-            // however caching might make this random after the first click too
             subsProviders.toList().amap { provider ->
-                val success = when (val result = Resource.fromResult(
-                    provider.search(
-                        query = query
-                    )
-                )) {
+                val success = when (val result = Resource.fromResult(provider.search(query = query))) {
                     is Resource.Failure -> {
-                        // scope might cancel, so we do an extra check
-                        if (this.isActive) {
-                            showToast("${provider.idPrefix}${result.errorString}")
-                        }
+                        if (this.isActive) showToast("${provider.idPrefix}${result.errorString}")
                         return@amap
                     }
-
-                    is Resource.Loading -> {
-                        // unreachable
-                        return@amap
-                    }
-
-                    is Resource.Success -> {
-                        result.value
-                    }
+                    is Resource.Loading -> return@amap
+                    is Resource.Success -> result.value
                 }
 
-                // try to add every subtitle until we have added a new subtitle file
                 for (subtitleEntry in success) {
-                    if (hasSelectASubtitle || !this.isActive) {
-                        break
-                    }
-
+                    if (hasSelectASubtitle || !this.isActive) break
                     val subtitleResources = provider.resource(subtitleEntry).getOrNull() ?: continue
-
                     val subtitles = subtitleResources.getSubtitles().map { resource ->
                         SubtitleData(
                             originalName = resource.name ?: getName(subtitleEntry, true),
@@ -1004,29 +870,22 @@ class GeneratorPlayer : FullScreenPlayer() {
                             languageCode = subtitleEntry.lang,
                         )
                     }
-
-                    // checks for both a race condition and if any of the subs generated is new
                     if (this.isActive && !viewModel.state.subtitles.containsAll(subtitles) && !hasSelectASubtitle) {
                         hasSelectASubtitle = true
-                        runOnMainThread {
-                            addAndSelectSubtitles(*subtitles.toTypedArray())
-                        }
+                        runOnMainThread { addAndSelectSubtitles(*subtitles.toTypedArray()) }
                         break
                     }
                 }
             }
-            // maybe better error here?
             if (!hasSelectASubtitle && this.isActive) {
                 showToast(R.string.no_subtitles)
             }
         }
 
-
     override fun showMirrorsDialogue() {
         onPlayerInteraction()
         try {
             currentSelectedSubtitles = player.getCurrentPreferredSubtitle()
-            //println("CURRENT SELECTED :$currentSelectedSubtitles of $currentSubs")
             context?.let { ctx ->
                 val isPlaying = player.getIsPlaying()
                 player.handleEvent(CSPlayerEvent.Pause, PlayerEventSource.UI)
@@ -1039,19 +898,26 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 fixSystemBarsPadding(binding.root)
                 selectSourceDialog = sourceDialog
-
                 sourceDialog.show()
+
                 val providerList = binding.sortProviders
                 val subtitleList = binding.sortSubtitles
                 val subtitleOptionList = binding.sortSubtitlesOptions
 
+                val castDlnaFooter: TextView =
+                    layoutInflater.inflate(R.layout.sort_bottom_footer_add_choice, null) as TextView
+                castDlnaFooter.text = "Cast to DLNA"
+                castDlnaFooter.setOnClickListener {
+                    sourceDialog.dismissSafe(activity)
+                    selectSourceDialog = null
+                    castCurrentVideoToDlna()
+                }
+                subtitleList.addFooterView(castDlnaFooter)
+
                 val loadFromFileFooter: TextView =
                     layoutInflater.inflate(R.layout.sort_bottom_footer_add_choice, null) as TextView
-
                 loadFromFileFooter.text = ctx.getString(R.string.player_load_subtitles)
-                loadFromFileFooter.setOnClickListener {
-                    openSubPicker()
-                }
+                loadFromFileFooter.setOnClickListener { openSubPicker() }
                 subtitleList.addFooterView(loadFromFileFooter)
 
                 var shouldDismiss = true
@@ -1065,33 +931,24 @@ class GeneratorPlayer : FullScreenPlayer() {
                 }
 
                 fun dismiss() {
-                    if (isPlaying) {
-                        player.handleEvent(CSPlayerEvent.Play)
-                    }
+                    if (isPlaying) player.handleEvent(CSPlayerEvent.Play)
                     activity?.hideSystemUI()
                 }
 
                 if (subsProvidersIsActive) {
                     val currentLoadResponse = viewModel.state.generatorState?.response
-
                     val loadFromOpenSubsFooter: TextView = layoutInflater.inflate(
                         R.layout.sort_bottom_footer_add_choice, null
                     ) as TextView
-
-                    loadFromOpenSubsFooter.text =
-                        ctx.getString(R.string.player_load_subtitles_online)
-
+                    loadFromOpenSubsFooter.text = ctx.getString(R.string.player_load_subtitles_online)
                     loadFromOpenSubsFooter.setOnClickListener {
                         shouldDismiss = false
                         sourceDialog.dismissSafe(activity)
                         selectSourceDialog = null
-                        openOnlineSubPicker(it.context, currentLoadResponse) {
-                            dismiss()
-                        }
+                        openOnlineSubPicker(it.context, currentLoadResponse) { dismiss() }
                     }
                     subtitleList.addFooterView(loadFromOpenSubsFooter)
 
-                    // subs from 1 button here
                     val metadata = getMetaData()
                     val queryName = metadata.name ?: currentLoadResponse?.name
                     if (queryName != null) {
@@ -1099,10 +956,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                         val loadFromFirstSubsFooter: TextView = layoutInflater.inflate(
                             R.layout.sort_bottom_footer_add_choice, null
                         ) as TextView
-
                         loadFromFirstSubsFooter.text =
                             ctx.getString(R.string.player_load_one_subtitle_online)
-
                         loadFromFirstSubsFooter.setOnClickListener {
                             sourceDialog.dismissSafe(activity)
                             selectSourceDialog = null
@@ -1127,28 +982,23 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 var sourceIndex = 0
                 var startSource = 0
-                // Filtered and sorted links
                 var currentHiddenFooter: View? = null
                 var filteredLinks: List<DisplayLink> = emptyList()
 
                 fun refreshLinks(qualityProfile: Int) {
                     val currentLinkUsed = currentSelectedLink
-                    // Always display current linkFooter
                     val sortedLinks = viewModel.state.sortLinks(qualityProfile)
-
                     filteredLinks =
                         sortedLinks.filter { it.shouldUseLink || it.link == currentLinkUsed }
 
                     if (sortedLinks.isEmpty()) {
-                        sourceDialog.findViewById<LinearLayout>(R.id.sort_sources_holder)?.isGone =
-                            true
+                        sourceDialog.findViewById<LinearLayout>(R.id.sort_sources_holder)?.isGone = true
                     } else {
                         startSource = filteredLinks.indexOfFirst { it.link == currentLinkUsed }
                         sourceIndex = startSource
 
                         val sourcesArrayAdapter =
                             ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
-
                         sourcesArrayAdapter.addAll(filteredLinks.map { displayLink ->
                             val (link, uri) = displayLink.link
                             val name = link?.name ?: uri?.name ?: "NULL"
@@ -1167,25 +1017,19 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                         providerList.setOnItemLongClickListener { _, _, position, _ ->
                             sortedLinks.getOrNull(position)?.link?.first?.url?.let {
-                                clipboardHelper(
-                                    txt(R.string.video_source),
-                                    it
-                                )
+                                clipboardHelper(txt(R.string.video_source), it)
                             }
                             true
                         }
 
                         val hiddenLinks = sortedLinks.size - filteredLinks.size
                         providerList.removeFooterView(currentHiddenFooter)
-
                         if (hiddenLinks > 0) {
                             val hiddenLinksFooter: TextView = layoutInflater.inflate(
                                 R.layout.sort_bottom_footer_add_choice, null
                             ) as TextView
-
                             providerList.addFooterView(hiddenLinksFooter, null, false)
                             currentHiddenFooter = hiddenLinksFooter
-
                             val hiddenLinksText =
                                 ctx.resources.getQuantityString(R.plurals.links_hidden, hiddenLinks)
                                     .format(hiddenLinks)
@@ -1203,7 +1047,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                     selectSourceDialog = null
                 }
 
-
                 val subsArrayAdapter =
                     ArrayAdapter<Spanned>(ctx, R.layout.sort_bottom_single_choice)
                 subsArrayAdapter.add(ctx.getString(R.string.no_subtitles).html())
@@ -1213,7 +1056,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                         key to value.sortedBy { it.nameSuffix.toIntOrNull() ?: 0 }
                     }.toMap()
                 val subtitlesGroupedList = subtitlesGrouped.entries.toList()
-
                 val subtitles = subtitlesGrouped.map { it.key.html() }
 
                 val subtitleGroupIndexStart =
@@ -1226,22 +1068,18 @@ class GeneratorPlayer : FullScreenPlayer() {
                 var subtitleOptionIndex = subtitleOptionIndexStart
 
                 subsArrayAdapter.addAll(subtitles)
-
                 subtitleList.adapter = subsArrayAdapter
                 subtitleList.choiceMode = AbsListView.CHOICE_MODE_SINGLE
-
                 subtitleList.setSelection(subtitleGroupIndex)
                 subtitleList.setItemChecked(subtitleGroupIndex, true)
 
                 val subsOptionsArrayAdapter =
                     ArrayAdapter<Spanned>(ctx, R.layout.sort_bottom_single_choice)
-
                 subtitleOptionList.adapter = subsOptionsArrayAdapter
                 subtitleOptionList.choiceMode = AbsListView.CHOICE_MODE_SINGLE
 
                 fun updateSubtitleOptionList() {
                     subsOptionsArrayAdapter.clear()
-
                     val subtitleOptions =
                         subtitlesGroupedList
                             .getOrNull(subtitleGroupIndex - 1)?.value?.map { subtitle ->
@@ -1253,16 +1091,13 @@ class GeneratorPlayer : FullScreenPlayer() {
                                         SubtitleOrigin.EMBEDDED_IN_VIDEO -> txt(R.string.subtitles_from_embedded)
                                     }.asString(ctx).toSpanned()
                                 }
-                            }
-                            ?: emptyList()
+                            } ?: emptyList()
 
-                    // Show nothing if there is nothing to select
                     val shouldHide = subtitleOptions.size < 2
-                    subtitleOptionList.isGone = shouldHide // Make it easier to click
+                    subtitleOptionList.isGone = shouldHide
                     if (shouldHide) return
 
                     subsOptionsArrayAdapter.addAll(subtitleOptions)
-
                     subtitleOptionList.setSelection(subtitleOptionIndex)
                     subtitleOptionList.setItemChecked(subtitleOptionIndex, true)
                 }
@@ -1271,24 +1106,13 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 subtitleList.setOnItemClickListener { _, _, which, _ ->
                     if (which > subtitlesGrouped.size) {
-                        // Since android TV is funky the setOnItemClickListener will be triggered
-                        // instead of setOnClickListener when selecting. To override this we programmatically
-                        // click the view when selecting an item outside the list.
-
-                        // Cheeky way of getting the view at that position to click it
-                        // to avoid keeping track of the various footers.
-                        // getChildAt() gives null :(
                         val child = subtitleList.adapter.getView(which, null, subtitleList)
                         child?.performClick()
                     } else {
                         if (subtitleGroupIndex != which) {
                             subtitleGroupIndex = which
                             subtitleOptionIndex =
-                                if (subtitleGroupIndex == subtitleGroupIndexStart) {
-                                    subtitleOptionIndexStart
-                                } else {
-                                    0
-                                }
+                                if (subtitleGroupIndex == subtitleGroupIndexStart) subtitleOptionIndexStart else 0
                         }
                         subtitleList.setItemChecked(which, true)
                         updateSubtitleOptionList()
@@ -1296,9 +1120,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 }
 
                 subtitleOptionList.setOnItemClickListener { _, _, which, _ ->
-                    if (which >= (subtitlesGroupedList.getOrNull(subtitleGroupIndex - 1)?.value?.size
-                            ?: -1)
-                    ) {
+                    if (which >= (subtitlesGroupedList.getOrNull(subtitleGroupIndex - 1)?.value?.size ?: -1)) {
                         val child = subtitleOptionList.adapter.getView(which, null, subtitleList)
                         child?.performClick()
                     } else {
@@ -1313,11 +1135,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 }
 
                 fun setProfileName(profile: Int) {
-                    binding.sourceSettingsBtt.setText(
-                        QualityDataHelper.getProfileName(
-                            profile
-                        )
-                    )
+                    binding.sourceSettingsBtt.setText(QualityDataHelper.getProfileName(profile))
                 }
                 setProfileName(currentQualityProfile)
 
@@ -1326,49 +1144,33 @@ class GeneratorPlayer : FullScreenPlayer() {
                     val dialog = QualityProfileDialog(
                         activity,
                         R.style.DialogFullscreenPlayer,
-                        viewModel.state.links.mapNotNull {
-                            it.first?.let { extractorLink ->
-                                LinkSource(
-                                    extractorLink
-                                )
-                            }
-                        },
+                        viewModel.state.links.mapNotNull { it.first?.let { extractorLink -> LinkSource(extractorLink) } },
                         currentQualityProfile
                     ) { profile ->
                         currentQualityProfile = profile.id
                         setProfileName(profile.id)
                     }
-
                     dialog.setOnDismissListener {
                         viewModel.state.clearSortedLinksCache()
                         refreshLinks(currentQualityProfile)
                     }
-
                     dialog.show()
                 }
 
                 binding.subtitlesEncodingFormat.apply {
                     val settingsManager = PreferenceManager.getDefaultSharedPreferences(ctx)
-
                     val prefNames = ctx.resources.getStringArray(R.array.subtitles_encoding_list)
                     val prefValues = ctx.resources.getStringArray(R.array.subtitles_encoding_values)
-
-                    val value = settingsManager.getString(
-                        ctx.getString(R.string.subtitles_encoding_key), null
-                    )
+                    val value = settingsManager.getString(ctx.getString(R.string.subtitles_encoding_key), null)
                     val index = prefValues.indexOf(value)
                     text = prefNames[if (index == -1) 0 else index]
                 }
 
                 binding.subtitlesEncodingFormat.setOnClickListener {
                     val settingsManager = PreferenceManager.getDefaultSharedPreferences(ctx)
-
                     val prefNames = ctx.resources.getStringArray(R.array.subtitles_encoding_list)
                     val prefValues = ctx.resources.getStringArray(R.array.subtitles_encoding_values)
-
-                    val currentPrefMedia = settingsManager.getString(
-                        ctx.getString(R.string.subtitles_encoding_key), null
-                    )
+                    val currentPrefMedia = settingsManager.getString(ctx.getString(R.string.subtitles_encoding_key), null)
 
                     shouldDismiss = false
                     sourceDialog.dismissSafe(activity)
@@ -1380,15 +1182,14 @@ class GeneratorPlayer : FullScreenPlayer() {
                         if (index == -1) 0 else index,
                         ctx.getString(R.string.subtitles_encoding),
                         true,
-                        {}) {
+                        {}
+                    ) {
                         settingsManager.edit {
-                            putString(
-                                ctx.getString(R.string.subtitles_encoding_key), prefValues[it]
-                            )
+                            putString(ctx.getString(R.string.subtitles_encoding_key), prefValues[it])
                         }
                         updateForcedEncoding(ctx)
                         dismiss()
-                        player.seekTime(-1) // to update subtitles, a dirty trick
+                        player.seekTime(-1)
                     }
                 }
 
@@ -1398,17 +1199,13 @@ class GeneratorPlayer : FullScreenPlayer() {
                         init = init or if (subtitleGroupIndex <= 0) {
                             noSubtitles()
                         } else {
-                            subtitlesGroupedList.getOrNull(subtitleGroupIndex - 1)?.value?.getOrNull(
-                                subtitleOptionIndex
-                            )?.let {
+                            subtitlesGroupedList.getOrNull(subtitleGroupIndex - 1)?.value?.getOrNull(subtitleOptionIndex)?.let {
                                 setSubtitles(it, true)
                             } ?: false
                         }
                     }
                     if (init) {
-                        filteredLinks.getOrNull(sourceIndex)?.let {
-                            loadLink(it.link, true)
-                        }
+                        filteredLinks.getOrNull(sourceIndex)?.let { loadLink(it.link, true) }
                     }
                     sourceDialog.dismissSafe(activity)
                     selectSourceDialog = null
@@ -1422,16 +1219,12 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun showTracksDialogue() {
         onPlayerInteraction()
         try {
-            //println("CURRENT SELECTED :$currentSelectedSubtitles of $currentSubs")
             context?.let { ctx ->
                 val tracks = player.getVideoTracks()
-
                 val isPlaying = player.getIsPlaying()
                 player.handleEvent(CSPlayerEvent.Pause)
 
-                val currentVideoTracks = tracks.allVideoTracks.sortedBy {
-                    it.height?.times(-1)
-                }
+                val currentVideoTracks = tracks.allVideoTracks.sortedBy { it.height?.times(-1) }
                 val currentAudioTracks = tracks.allAudioTracks
                 val binding: PlayerSelectTracksBinding =
                     PlayerSelectTracksBinding.inflate(LayoutInflater.from(ctx), null, false)
@@ -1442,8 +1235,6 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 fixSystemBarsPadding(binding.root)
 
-                // selectTracksDialog = tracksDialog
-
                 val videosList = binding.videoTracksList
                 val audioList = binding.autoTracksList
 
@@ -1451,15 +1242,11 @@ class GeneratorPlayer : FullScreenPlayer() {
                 binding.audioTracksHolder.isVisible = currentAudioTracks.size > 1
 
                 fun dismiss() {
-                    if (isPlaying) {
-                        player.handleEvent(CSPlayerEvent.Play)
-                    }
+                    if (isPlaying) player.handleEvent(CSPlayerEvent.Play)
                     activity?.hideSystemUI()
                 }
 
-                val videosArrayAdapter =
-                    ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
-
+                val videosArrayAdapter = ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
                 videosArrayAdapter.addAll(currentVideoTracks.mapIndexed { index, format ->
                     format.label
                         ?: (if (format.height == NO_VALUE || format.width == NO_VALUE) index else "${format.width}x${format.height}").toString()
@@ -1467,57 +1254,35 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 videosList.choiceMode = AbsListView.CHOICE_MODE_SINGLE
                 videosList.adapter = videosArrayAdapter
-
-                // Sometimes the data is not the same because some data gets resolved at different stages i think
-                var videoIndex = currentVideoTracks.indexOf(tracks.currentVideoTrack).takeIf {
-                    it != -1
-                } ?: currentVideoTracks.indexOfFirst {
-                    tracks.currentVideoTrack?.id == it.id
-                }
-
+                var videoIndex = currentVideoTracks.indexOf(tracks.currentVideoTrack).takeIf { it != -1 }
+                    ?: currentVideoTracks.indexOfFirst { tracks.currentVideoTrack?.id == it.id }
                 videosList.setSelection(videoIndex)
                 videosList.setItemChecked(videoIndex, true)
-
                 videosList.setOnItemClickListener { _, _, which, _ ->
                     videoIndex = which
                     videosList.setItemChecked(which, true)
                 }
 
-                trackDialog.setOnDismissListener {
-                    dismiss()
-                    // selectTracksDialog = null
-                }
+                trackDialog.setOnDismissListener { dismiss() }
 
                 val audioIndexPlaying = currentAudioTracks.indexOfFirst { track ->
-                    track.id == tracks.currentAudioTrack?.id &&
-                            track.formatIndex == tracks.currentAudioTrack?.formatIndex
+                    track.id == tracks.currentAudioTrack?.id && track.formatIndex == tracks.currentAudioTrack?.formatIndex
                 }.coerceAtLeast(0)
                 var audioIndexStart = audioIndexPlaying
 
-                val audioArrayAdapter =
-                    ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
-
+                val audioArrayAdapter = ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
                 audioArrayAdapter.addAll(
                     currentAudioTracks.mapIndexed { _, track ->
-
                         val language = (
-                                track.language?.trim()?.let { raw ->
-                                    fromTagToLanguageName(raw)
-                                        ?: fromTagToLanguageName(
-                                            raw.replace('_', '-').substringBefore('-').lowercase()
-                                        )
-                                        ?: raw
-                                }
-                                    ?: track.label
-                                    ?: "Audio"
-                                ).replaceFirstChar { it.uppercaseChar() }
-
+                            track.language?.trim()?.let { raw ->
+                                fromTagToLanguageName(raw)
+                                    ?: fromTagToLanguageName(raw.replace('_', '-').substringBefore('-').lowercase())
+                                    ?: raw
+                            } ?: track.label ?: "Audio"
+                        ).replaceFirstChar { it.uppercaseChar() }
                         val codec = audioCodecName(track.sampleMimeType)
-
                         val channelCount = track.channelCount
-
                         val channels = when {
-                            // May be below 1 or null when unknown
                             channelCount == null || channelCount <= 0 -> ""
                             channelCount == 1 -> "Mono"
                             channelCount == 2 -> "Stereo"
@@ -1525,24 +1290,18 @@ class GeneratorPlayer : FullScreenPlayer() {
                             channelCount == 8 -> "7.1"
                             else -> "${channelCount}ch"
                         }
-
                         listOfNotNull(
-                            language.takeIf { it.isNotBlank() }
-                                ?.replaceFirstChar { it.uppercaseChar() },
+                            language.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercaseChar() },
                             channels.takeIf { it.isNotBlank() },
                             codec.takeIf { it.isNotBlank() }?.uppercase()
                         ).joinToString(" • ")
-
-
                     }
                 )
 
                 audioList.adapter = audioArrayAdapter
                 audioList.choiceMode = AbsListView.CHOICE_MODE_SINGLE
-
                 audioList.setSelection(audioIndexStart)
                 audioList.setItemChecked(audioIndexStart, true)
-
                 audioList.setOnItemClickListener { _, _, which, _ ->
                     audioIndexStart = which
                     audioList.setItemChecked(which, true)
@@ -1554,8 +1313,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                 }
 
                 binding.applyBtt.setOnClickListener {
-                    // Apply is also for the video track alone: the audio track, and with it the
-                    // preferred audio language, is set only when another one was picked in the list
                     if (audioIndexStart != audioIndexPlaying) {
                         val currentTrack = currentAudioTracks.getOrNull(audioIndexStart)
                         player.setPreferredAudioTrack(
@@ -1564,7 +1321,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                             currentTrack?.formatIndex,
                         )
                     }
-
                     val currentVideo = currentVideoTracks.getOrNull(videoIndex)
                     val width = currentVideo?.width ?: NO_VALUE
                     val height = currentVideo?.height ?: NO_VALUE
@@ -1584,21 +1340,17 @@ class GeneratorPlayer : FullScreenPlayer() {
         currentSelectedLink?.let { link ->
             viewModel.modifyState { this.addError(link) }
         }
-
-        val currentUrl =
-            currentSelectedLink?.let { it.first?.url ?: it.second?.uri?.toString() } ?: "unknown"
+        val currentUrl = currentSelectedLink?.let { it.first?.url ?: it.second?.uri?.toString() } ?: "unknown"
         val headers = currentSelectedLink?.first?.headers?.toString() ?: "none"
         val referer = currentSelectedLink?.first?.referer ?: "none"
         Log.e(
             TAG,
-            "playerError: $currentSelectedLink, " +
-                    "type=${exception::class.qualifiedName}, " +
-                    "message=${exception.message}, url=$currentUrl, headers=$headers, " +
-                    "referer=$referer, position=${player.getPosition() ?: "unknown"}, " +
-                    "duration=${player.getDuration() ?: "unknown"}, " +
-                    "isPlaying=${player.getIsPlaying()}", exception
+            "playerError: $currentSelectedLink, type=${exception::class.qualifiedName}, " +
+                "message=${exception.message}, url=$currentUrl, headers=$headers, " +
+                "referer=$referer, position=${player.getPosition() ?: "unknown"}, " +
+                "duration=${player.getDuration() ?: "unknown"}, isPlaying=${player.getIsPlaying()}",
+            exception
         )
-
         if (!hasNextMirror()) {
             viewModel.forceClearCache = true
         }
@@ -1607,50 +1359,35 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun noLinksFound() {
         viewModel.forceClearCache = true
-        val hiddenLinks =
-            viewModel.state.sortLinks(currentQualityProfile).count { !it.shouldUseLink }
-
+        val hiddenLinks = viewModel.state.sortLinks(currentQualityProfile).count { !it.shouldUseLink }
         context?.let { ctx ->
-            // Display that there are hidden links to the user.
             if (hiddenLinks > 0) {
                 val noLinksString = ctx.getString(R.string.no_links_found_toast)
-                val hiddenString =
-                    ctx.resources.getQuantityString(R.plurals.links_hidden, hiddenLinks)
-                        .format(hiddenLinks)
-                val toastText = "$noLinksString\n($hiddenString)"
-                showToast(toastText, Toast.LENGTH_SHORT)
+                val hiddenString = ctx.resources.getQuantityString(R.plurals.links_hidden, hiddenLinks)
+                    .format(hiddenLinks)
+                showToast("$noLinksString\n($hiddenString)", Toast.LENGTH_SHORT)
             } else {
                 showToast(R.string.no_links_found_toast, Toast.LENGTH_SHORT)
             }
         }
-
         activity?.popCurrentPage()
     }
 
     private fun startPlayer() {
-        // We don't want double load when you skip loading
-        if (isPlayerActive.get()) {
-            return
-        }
-
+        if (isPlayerActive.get()) return
         val links = viewModel.state.sortLinks(currentQualityProfile)
-
         val firstAvailableLink = links.firstOrNull { it.shouldUseLink }?.link
         if (firstAvailableLink == null) {
             noLinksFound()
             return
         }
-        // Atomic operation to prevent double loading
-        if (!isPlayerActive.compareAndSet(false, true)) {
-            return
-        }
+        if (!isPlayerActive.compareAndSet(false, true)) return
         loadLink(firstAvailableLink, false)
         showPlayerMetadata()
     }
 
     private fun showPlayerMetadata() {
         val overlay = playerBinding?.playerMetadataScrim ?: return
-
         val titleView = overlay.findViewById<TextView>(R.id.player_movie_title)
         val logoView = overlay.findViewById<ImageView>(R.id.player_movie_logo)
         val metaView = overlay.findViewById<TextView>(R.id.player_movie_meta)
@@ -1671,27 +1408,20 @@ class GeneratorPlayer : FullScreenPlayer() {
             load.tags?.takeIf { it.isNotEmpty() }?.take(6)?.joinToString(", "),
             load.year?.toString(),
             if (!load.type.isMovieType())
-                context?.getShortSeasonText(
-                    episode = episode?.episode,
-                    season = episode?.season
-                )
+                context?.getShortSeasonText(episode = episode?.episode, season = episode?.season)
             else null,
             load.score?.let { "⭐ $it" }
-        ).filterNotNull()
-            .joinToString(" • ")
+        ).filterNotNull().joinToString(" • ")
 
         metaView.text = meta
         metaView.isVisible = meta.isNotBlank()
 
-
         val description = load.plot
-
         if (!description.isNullOrBlank()) {
             descView.isVisible = true
             descView.text = description.html()
         } else {
             descView.isVisible = false
-
         }
     }
 
@@ -1714,14 +1444,10 @@ class GeneratorPlayer : FullScreenPlayer() {
     private fun getNextLink(): DisplayLink? {
         val links = viewModel.state.sortLinks(currentQualityProfile)
         val currentIndex = links.indexOfFirst { it.link == currentSelectedLink }
-        val nextPotentialLink =
-            links.withIndex().firstOrNull { it.index > currentIndex && it.value.shouldUseLink }
-        return nextPotentialLink?.value
+        return links.withIndex().firstOrNull { it.index > currentIndex && it.value.shouldUseLink }?.value
     }
 
-    override fun hasNextMirror(): Boolean {
-        return getNextLink() != null
-    }
+    override fun hasNextMirror(): Boolean = getNextLink() != null
 
     override fun nextMirror() {
         val nextLink = getNextLink()
@@ -1729,7 +1455,6 @@ class GeneratorPlayer : FullScreenPlayer() {
             noLinksFound()
             return
         }
-
         loadLink(nextLink.link, true)
     }
 
@@ -1754,7 +1479,6 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         if (position < lastRecordedPosition - 1000L) {
-            // User sought backwards: allow auto-skip to trigger again
             declinedTimestamp = null
             shownTimestamp = null
         } else {
@@ -1766,28 +1490,20 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
         lastRecordedPosition = position
 
-        // Don't save livestream data
         if ((currentMeta as? ResultEpisode)?.tvType?.isLiveStream() == true) return
-
-        // Don't save NSFW data
         if ((currentMeta as? ResultEpisode)?.tvType == TvType.NSFW) return
+        if (duration <= 0L) return
 
-        if (duration <= 0L) return // idk how you achieved this, but div by zero crash
         if (!hasRequestedStamps) {
             hasRequestedStamps = true
             val fetchStamps = context?.let { ctx ->
                 val settingsManager = PreferenceManager.getDefaultSharedPreferences(ctx)
-                settingsManager.getBoolean(
-                    ctx.getString(R.string.enable_skip_op_from_database),
-                    true
-                )
+                settingsManager.getBoolean(ctx.getString(R.string.enable_skip_op_from_database), true)
             } ?: true
-            if (fetchStamps)
-                viewModel.loadStamps(duration)
+            if (fetchStamps) viewModel.loadStamps(duration)
         }
 
         val percentage = position * 100L / duration
-
         DataStoreHelper.setViewPosAndResume(
             viewModel.state.generatorState?.id,
             position,
@@ -1799,21 +1515,15 @@ class GeneratorPlayer : FullScreenPlayer() {
         var isOpVisible = false
         when (val meta = currentMeta) {
             is ResultEpisode -> {
-                if (percentage >= UPDATE_SYNC_PROGRESS_PERCENTAGE && (maxEpisodeSet
-                        ?: -1) < meta.episode
-                ) {
+                if (percentage >= UPDATE_SYNC_PROGRESS_PERCENTAGE && (maxEpisodeSet ?: -1) < meta.episode) {
                     context?.let { ctx ->
                         val settingsManager = PreferenceManager.getDefaultSharedPreferences(ctx)
-                        if (settingsManager.getBoolean(
-                                ctx.getString(R.string.episode_sync_enabled_key), true
-                            )
-                        ) {
+                        if (settingsManager.getBoolean(ctx.getString(R.string.episode_sync_enabled_key), true)) {
                             maxEpisodeSet = meta.episode
                             sync.modifyMaxEpisode(meta.totalEpisodeIndex ?: meta.episode)
                         }
                     }
                 }
-
                 if (meta.tvType.isAnimeOp()) isOpVisible = percentage < SKIP_OP_VIDEO_PERCENTAGE
             }
         }
@@ -1822,15 +1532,12 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         when {
             isLayout(PHONE) ->
-                playerBinding?.playerSkipEpisode?.isVisible =
-                    !isOpVisible && viewModel.hasNextEpisode() == true
-
+                playerBinding?.playerSkipEpisode?.isVisible = !isOpVisible && viewModel.hasNextEpisode() == true
             else -> {
                 val hasNextEpisode = viewModel.hasNextEpisode() == true
                 playerBinding?.playerGoForward?.isVisible = hasNextEpisode
                 playerBinding?.playerGoForwardRoot?.isVisible = hasNextEpisode
             }
-
         }
 
         if (percentage >= PRELOAD_NEXT_EPISODE_PERCENTAGE) {
@@ -1844,24 +1551,18 @@ class GeneratorPlayer : FullScreenPlayer() {
         val langCode = preferredAutoSelectSubtitles ?: return null
         if (downloads) {
             sortSubs(subtitles).firstOrNull {
-                it.origin == SubtitleOrigin.DOWNLOADED_FILE && it.matchesLanguageCode(
-                    langCode
-                )
+                it.origin == SubtitleOrigin.DOWNLOADED_FILE && it.matchesLanguageCode(langCode)
             }?.let { return it }
         }
-
         if (!settings) return null
-
         return sortSubs(subtitles).firstOrNull { it.matchesLanguageCode(langCode) }
     }
 
     private fun autoSelectFromSettings(): Boolean {
-        // auto select subtitle based on settings
         val langCode = preferredAutoSelectSubtitles
         val current = player.getCurrentPreferredSubtitle()
         Log.i(TAG, "autoSelectFromSettings = $current")
         context?.let { ctx ->
-            // Only use the player preferred subtitle if it matches the available language
             if (current != null && (langCode == null || current.matchesLanguageCode(langCode))) {
                 if (setSubtitles(current, false)) {
                     player.saveData()
@@ -1870,9 +1571,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                     return true
                 }
             } else if (!langCode.isNullOrEmpty()) {
-                getAutoSelectSubtitle(
-                    viewModel.state.subtitles, settings = true, downloads = false
-                )?.let { sub ->
+                getAutoSelectSubtitle(viewModel.state.subtitles, settings = true, downloads = false)?.let { sub ->
                     if (setSubtitles(sub, false)) {
                         player.saveData()
                         player.reloadPlayer(ctx)
@@ -1886,27 +1585,18 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     private fun autoSelectFromDownloads() {
-        if (player.getCurrentPreferredSubtitle() != null) {
-            return
-        }
-        val sub =
-            getAutoSelectSubtitle(viewModel.state.subtitles, settings = false, downloads = true)
-                ?: return
+        if (player.getCurrentPreferredSubtitle() != null) return
+        val sub = getAutoSelectSubtitle(viewModel.state.subtitles, settings = false, downloads = true) ?: return
         val ctx = context ?: return
-        if (!setSubtitles(sub, false)) {
-            return
-        }
+        if (!setSubtitles(sub, false)) return
         player.saveData()
         player.reloadPlayer(ctx)
         player.handleEvent(CSPlayerEvent.Play)
     }
 
     private fun autoSelectSubtitles() {
-        //Log.i(TAG, "autoSelectSubtitles")
         safe {
-            if (!autoSelectFromSettings()) {
-                autoSelectFromDownloads()
-            }
+            if (!autoSelectFromSettings()) autoSelectFromDownloads()
         }
     }
 
@@ -1933,7 +1623,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                 season = meta.season
                 tvType = meta.tvType
             }
-
             is ExtractorUri -> {
                 headerName = meta.headerName
                 subName = meta.name
@@ -1943,17 +1632,12 @@ class GeneratorPlayer : FullScreenPlayer() {
             }
         }
         context?.let { ctx ->
-            //Generate video title
             val playerVideoTitle = if (headerName != null) {
                 (headerName + if (tvType.isEpisodeBased() && episode != null) if (season == null) " - ${
-                    ctx.getString(
-                        R.string.episode
-                    )
+                    ctx.getString(R.string.episode)
                 } $episode"
                 else " \"${ctx.getString(R.string.season_short)}${season}:${
-                    ctx.getString(
-                        R.string.episode_short
-                    )
+                    ctx.getString(R.string.episode_short)
                 }${episode}\""
                 else "") + if (subName.isNullOrBlank() || subName == headerName) "" else " - $subName"
             } else {
@@ -1966,20 +1650,16 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     fun setTitle() {
         var playerVideoTitle = getPlayerVideoTitle()
-
-        //Hide title, if set in setting
         if (limitTitle < 0) {
             playerBinding?.playerVideoTitle?.visibility = View.GONE
         } else {
-            //Truncate video title if it exceeds limit
             val differenceInLength = playerVideoTitle.length - limitTitle
-            val margin = 3 //If the difference is smaller than or equal to this value, ignore it
+            val margin = 3
             if (limitTitle > 0 && differenceInLength > margin) {
                 playerVideoTitle = playerVideoTitle.substring(0, limitTitle - 1) + "..."
             }
         }
         val isFiller: Boolean? = (currentMeta as? ResultEpisode)?.isFiller
-
         playerBinding?.playerEpisodeFillerHolder?.isVisible = isFiller ?: false
         playerBinding?.playerVideoTitle?.text = playerVideoTitle
         playerBinding?.offlinePin?.isVisible = viewModel.generator is DownloadFileGenerator
@@ -1989,7 +1669,6 @@ class GeneratorPlayer : FullScreenPlayer() {
         val resolution = widthHeight?.let { "${it.first}x${it.second}" }
         val name = currentSelectedLink?.first?.name ?: currentSelectedLink?.second?.name
         val title = getHeaderName()
-
         val result = listOfNotNull(
             title?.takeIf { showTitle && it.isNotBlank() },
             name?.takeIf { showName && it.isNotBlank() },
@@ -2001,7 +1680,6 @@ class GeneratorPlayer : FullScreenPlayer() {
             isVisible = result.isNotBlank()
         }
     }
-
 
     private fun videoCodecName(mime: String?): String? {
         val m = mime?.lowercase() ?: return null
@@ -2040,10 +1718,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun updatePlayerInfo() {
         val tracks = player.getVideoTracks()
-
         val videoTrack = tracks.currentVideoTrack
         val audioTrack = tracks.currentAudioTrack
-
         val ctx = context ?: return
         val prefs = PreferenceManager.getDefaultSharedPreferences(ctx)
         showMediaInfo = prefs.getBoolean(ctx.getString(R.string.show_media_info_key), false)
@@ -2052,11 +1728,8 @@ class GeneratorPlayer : FullScreenPlayer() {
         val audioCodec = audioCodecName(audioTrack?.sampleMimeType)
         val languageName = fromTagToLanguageName(audioTrack?.language)
         val label = audioTrack?.label
-
         val channelCount = audioTrack?.channelCount
-
         val channels = when {
-            // May be below 1 or null when unknown
             channelCount == null || channelCount <= 0 -> ""
             channelCount == 1 -> "Mono"
             channelCount == 2 -> "Stereo"
@@ -2064,19 +1737,12 @@ class GeneratorPlayer : FullScreenPlayer() {
             channelCount == 8 -> "7.1"
             else -> "${channelCount}ch"
         }
-
         val language = languageName?.takeIf { it.isNotBlank() }?.let { lang ->
-            label?.takeIf { it.isNotBlank() && !it.equals(lang, true) }
-                ?.let { lang }
-                ?: lang
+            label?.takeIf { it.isNotBlank() && !it.equals(lang, true) }?.let { lang } ?: lang
         } ?: label?.takeIf { it.isNotBlank() }
 
-        val stats = arrayOf(
-            videoCodec,
-            language,
-            channels,
-            audioCodec
-        ).filter { !it.isNullOrBlank() }.joinToString(" • ")
+        val stats = arrayOf(videoCodec, language, channels, audioCodec)
+            .filter { !it.isNullOrBlank() }.joinToString(" • ")
 
         playerBinding?.playerVideoInfo?.apply {
             text = stats
@@ -2096,31 +1762,18 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
     }
 
-    /**
-     * This is used instead of layout-television to follow the
-     * settings and some TV devices are not classified as TV
-     * for some reason.
-     */
     override fun pickLayout(): Int =
         if (isLayout(TV or EMULATOR)) R.layout.fragment_player_tv else R.layout.fragment_player
 
     var skipAnimator: ValueAnimator? = null
     var skipIndex = 0
     private var autoSkipJob: Job? = null
-
-    /**
-     * Timestamp the user declined by interacting with the player during its
-     * countdown. Never auto-skip it again.
-     */
     private var declinedTimestamp: VideoSkipStamp? = null
 
     private fun isAutoSkipEnabled(timestamp: VideoSkipStamp): Boolean {
         val ctx = context ?: return false
         val playerSettings = AppSettings(ctx).player
-
         if (!playerSettings.autoSkipEnabled.get()) return false
-
-        // The user can select which skip types are automatically skipped
         return timestamp.timestamp.type in playerSettings.autoSkipTypes.get()
     }
 
@@ -2138,21 +1791,16 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun scheduleHideSkipButton(delayMs: Long) {
         cancelHideSkipButton()
-        val runnable = Runnable {
-            displayTimeStamp(false)
-        }
+        val runnable = Runnable { displayTimeStamp(false) }
         hideSkipButtonRunnable = runnable
         playerBinding?.skipChapterButton?.postDelayed(runnable, delayMs)
     }
 
     private fun cancelHideSkipButton() {
-        hideSkipButtonRunnable?.let {
-            playerBinding?.skipChapterButton?.removeCallbacks(it)
-        }
+        hideSkipButtonRunnable?.let { playerBinding?.skipChapterButton?.removeCallbacks(it) }
         hideSkipButtonRunnable = null
     }
 
-    /** Instantly hides the skip button and clears all state related to it */
     private fun resetSkipButton() {
         cancelHideSkipButton()
         cancelAutoSkipCountdown()
@@ -2160,7 +1808,6 @@ class GeneratorPlayer : FullScreenPlayer() {
         declinedTimestamp = null
         skipIndex++
         timestampShowState = false
-        // Remove the listeners first, as cancel() would invoke onEnd and move the focus
         skipAnimator?.removeAllListeners()
         skipAnimator?.cancel()
         skipAnimator = null
@@ -2186,27 +1833,18 @@ class GeneratorPlayer : FullScreenPlayer() {
                         scheduleHideSkipButton(4000L)
                         return@launch
                     }
-
                     playerBinding?.skipChapterButton?.setText(
-                        txt(
-                            R.string.skip_chapter_countdown_format,
-                            timestamp.uiText,
-                            secondsRemaining
-                        )
+                        txt(R.string.skip_chapter_countdown_format, timestamp.uiText, secondsRemaining)
                     )
                     delay(1000.milliseconds)
                 }
-
                 if (skipIndex == currentIndex && currentPlayerStatus != CSPlayerLoading.IsPaused) {
                     player.handleEvent(CSPlayerEvent.SkipCurrentChapter)
                 }
-
                 if (skipIndex == currentIndex) {
                     displayTimeStamp(false)
                 }
             } finally {
-                // Restore the plain label no matter how the countdown ended
-                // (fired, cancelled or replaced by a new timestamp)
                 if (skipIndex == currentIndex && timestampShowState) {
                     playerBinding?.skipChapterButton?.setText(timestamp.uiText)
                 }
@@ -2216,8 +1854,6 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun onPlayerInteraction() {
-        // The user wants manual control: stop the countdown and decline
-        // the currently shown timestamp if the countdown was active
         if (autoSkipJob?.isActive == true) {
             declinedTimestamp = shownTimestamp
             cancelAutoSkipCountdown()
@@ -2232,35 +1868,22 @@ class GeneratorPlayer : FullScreenPlayer() {
         playerBinding?.skipChapterButton?.apply {
             val showWidth = 170.toPx
             val noShowWidth = 10.toPx
-            //if((show && width == showWidth) || (!show && width == noShowWidth)) {
-            //    return
-            //}
             val to = if (show) showWidth else noShowWidth
             val from = if (!show) showWidth else noShowWidth
 
             skipAnimator?.cancel()
             isVisible = true
-
-            /** Focus instantly to make the focus color appear instantly */
             if (show && !isShowing) {
-                // Automatically request focus if the menu is not opened
                 playerBinding?.skipChapterButton?.requestFocus()
             }
-
-            // just in case
             val lay = layoutParams
             lay.width = from
             layoutParams = lay
-            skipAnimator = ValueAnimator.ofInt(
-                from, to
-            ).apply {
+            skipAnimator = ValueAnimator.ofInt(from, to).apply {
                 addListener(onEnd = {
                     if (!show) {
                         playerBinding?.skipChapterButton?.isVisible = false
-                        if (!isShowing) {
-                            // Automatically return focus to play pause
-                            playerBinding?.playerPausePlay?.requestFocus()
-                        }
+                        if (!isShowing) playerBinding?.playerPausePlay?.requestFocus()
                     }
                 })
                 addUpdateListener { valueAnimator ->
@@ -2283,26 +1906,18 @@ class GeneratorPlayer : FullScreenPlayer() {
         declinedTimestamp = null
     }
 
-    /** Timestamp currently shown on the skip button */
     private var shownTimestamp: VideoSkipStamp? = null
 
     override fun onTimestamp(timestamp: VideoSkipStamp?) {
         if (timestamp != null) {
-            // The player re-invokes the current timestamp on seeks and
-            // buffering transitions, so ignore it while the skip button is
-            // already showing it, otherwise the countdown restarts endlessly
             if (timestamp == shownTimestamp && timestampShowState) return
-
             cancelHideSkipButton()
             shownTimestamp = timestamp
             playerBinding?.skipChapterButton?.setText(timestamp.uiText)
             displayTimeStamp(true)
             val currentIndex = skipIndex
-
             val started = startAutoSkipCountdown(timestamp, currentIndex)
-            if (!started) {
-                scheduleHideSkipButton(6000L)
-            }
+            if (!started) scheduleHideSkipButton(6000L)
         } else {
             cancelHideSkipButton()
             shownTimestamp = null
@@ -2313,8 +1928,6 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun isThereEpisodes(): Boolean {
-        // Checks if there is a second episode of type ResultEpisode
-        // => There exists more than 1 episode, and they are all ResultEpisode
         return viewModel.state.generatorState?.allMeta?.getOrNull(1) as? ResultEpisode != null
     }
 
@@ -2346,14 +1959,11 @@ class GeneratorPlayer : FullScreenPlayer() {
                 val episodes = allMeta ?: emptyList()
                 (playerEpisodeList.adapter as? EpisodeAdapter)?.submitList(episodes)
 
-                // Scroll to current episode
                 viewModel.state.generatorState?.index?.let { index ->
                     playerEpisodeList.scrollToPosition(index)
-                    // Ensure focus on tv
                     if (isLayout(TV)) {
                         playerEpisodeList.post {
-                            val viewHolder =
-                                playerEpisodeList.findViewHolderForAdapterPosition(index)
+                            val viewHolder = playerEpisodeList.findViewHolderForAdapterPosition(index)
                             viewHolder?.itemView?.requestFocus()
                             viewHolder?.itemView?.let { itemView ->
                                 itemView.isFocusableInTouchMode = true
@@ -2363,12 +1973,10 @@ class GeneratorPlayer : FullScreenPlayer() {
                     }
                 }
 
-                // update overlay season title
                 var lastTopIndex = -1
                 playerEpisodeList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                     override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                        val layoutManager =
-                            recyclerView.layoutManager as? LinearLayoutManager ?: return
+                        val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
                         val topIndex = layoutManager.findFirstCompletelyVisibleItemPosition()
                         if (topIndex != RecyclerView.NO_POSITION && topIndex != lastTopIndex) {
                             @Suppress("AssignedValueIsNeverRead")
@@ -2376,10 +1984,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                             val topItem = episodes.getOrNull(topIndex)
                             topItem?.let {
                                 playerEpisodeOverlayTitle.setText(
-                                    ResultViewModel2.seasonToTxt(
-                                        topItem.seasonData,
-                                        topItem.seasonIndex
-                                    )
+                                    ResultViewModel2.seasonToTxt(topItem.seasonData, topItem.seasonIndex)
                                 )
                             }
                         }
@@ -2426,10 +2031,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         unwrapBundle(savedInstanceState)
         unwrapBundle(arguments)
-
         super.onBindingCreated(binding, savedInstanceState)
 
-        // Avoid showing no links found
         if (generator == null || index == null) {
             exitPlayer()
             return
@@ -2439,14 +2042,11 @@ class GeneratorPlayer : FullScreenPlayer() {
         context?.let { ctx ->
             val settingsManager = PreferenceManager.getDefaultSharedPreferences(ctx)
             showName = settingsManager.getBoolean(ctx.getString(R.string.show_name_key), true)
-            showResolution =
-                settingsManager.getBoolean(ctx.getString(R.string.show_resolution_key), true)
-            showMediaInfo =
-                settingsManager.getBoolean(ctx.getString(R.string.show_media_info_key), false)
+            showResolution = settingsManager.getBoolean(ctx.getString(R.string.show_resolution_key), true)
+            showMediaInfo = settingsManager.getBoolean(ctx.getString(R.string.show_media_info_key), false)
             limitTitle = settingsManager.getInt(ctx.getString(R.string.prefer_title_limit_key), 0)
             updateForcedEncoding(ctx)
-            viewModel.filterSubByLang =
-                settingsManager.getBoolean(getString(R.string.filter_sub_lang_key), false)
+            viewModel.filterSubByLang = settingsManager.getBoolean(getString(R.string.filter_sub_lang_key), false)
             if (viewModel.filterSubByLang) {
                 val langFromPrefMedia = settingsManager.getStringSet(
                     this.getString(R.string.provider_lang_key), mutableSetOf("en")
@@ -2456,10 +2056,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                 } ?: listOf()
             }
 
-            // Set up TV clock visibility
             if (isLayout(TV)) {
-                val showTvClock =
-                    settingsManager.getBoolean(ctx.getString(R.string.tv_layout_clock_key), false)
+                val showTvClock = settingsManager.getBoolean(ctx.getString(R.string.tv_layout_clock_key), false)
                 playerBinding?.playerVideoClock?.isVisible = showTvClock
             } else {
                 playerBinding?.playerVideoClock?.isVisible = false
@@ -2468,73 +2066,43 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         unwrapBundle(savedInstanceState)
         unwrapBundle(arguments)
-
         sync.updateUserData()
-
         preferredAutoSelectSubtitles = getAutoSelectLanguageTagIETF()
 
         val selectedLink = currentSelectedLink
         if (selectedLink == null) {
             viewModel.loadLinks()
         } else {
-            // Recreated view, so we need to recreate the
             loadLink(selectedLink, true)
         }
 
         binding.overlayLoadingSkipButton.setOnClickListener {
-            // Mark as "success" early
-            viewModel.modifyState {
-                copy(loading = Resource.Success(Unit))
-            }
+            viewModel.modifyState { copy(loading = Resource.Success(Unit)) }
         }
-
-        binding.playerLoadingGoBack.setOnClickListener {
-            exitPlayer()
-        }
-
-        playerBinding?.downloadHeader?.setOnClickListener {
-            it?.isVisible = false
-        }
-
+        binding.playerLoadingGoBack.setOnClickListener { exitPlayer() }
+        playerBinding?.downloadHeader?.setOnClickListener { it?.isVisible = false }
         playerBinding?.downloadHeaderToggle?.setOnClickListener {
-            playerBinding?.downloadHeader?.let {
-                it.isVisible = !it.isVisible
-            }
+            playerBinding?.downloadHeader?.let { it.isVisible = !it.isVisible }
         }
 
         observe(viewModel.currentStamps) { (stamps, instance) ->
-            if (instance != viewModel.state.instance) return@observe // Outdated observe
+            if (instance != viewModel.state.instance) return@observe
             player.addTimeStamps(stamps)
         }
 
         observe(viewModel.currentSubtitles) { (subtitles, instance) ->
-            if (instance != viewModel.state.instance) return@observe // Outdated observe
+            if (instance != viewModel.state.instance) return@observe
             player.setActiveSubtitles(subtitles)
-
-            // If the file is downloaded then do not select auto select the subtitles
-            // Downloaded subtitles cannot be selected immediately after loading since
-            // player.getCurrentPreferredSubtitle() cannot fetch data from non-loaded subtitles
-            // Resulting in unselecting the downloaded subtitle
             if (subtitles.lastOrNull()?.origin != SubtitleOrigin.DOWNLOADED_FILE) {
                 autoSelectSubtitles()
             }
         }
+
         observe(viewModel.loadingLinks) { (loading, instance) ->
-            if (instance != viewModel.state.instance) return@observe // Outdated observe
-
+            if (instance != viewModel.state.instance) return@observe
             when (loading) {
-                is Resource.Loading -> {
-                    releasePlayer()
-                }
-
-                is Resource.Success -> {
-                    // provider returned false
-                    //if (it.value != true) {
-                    //    showToast(activity, R.string.unexpected_error, Toast.LENGTH_SHORT)
-                    //}
-                    startPlayer()
-                }
-
+                is Resource.Loading -> releasePlayer()
+                is Resource.Success -> startPlayer()
                 is Resource.Failure -> {
                     showToast(loading.errorString, Toast.LENGTH_LONG)
                     startPlayer()
@@ -2543,17 +2111,14 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         observe(viewModel.currentLinks) { (_, instance) ->
-            if (instance != viewModel.state.instance) return@observe // Outdated observe
-
+            if (instance != viewModel.state.instance) return@observe
             val sortedLinks = viewModel.state.sortLinks(currentQualityProfile)
             val usableLinks = sortedLinks.count { link -> link.shouldUseLink }
-
             val turnVisible = usableLinks > 0 && viewModel.generator?.canSkipLoading == true
             val wasGone = binding.overlayLoadingSkipButton.isGone
 
             binding.overlayLoadingSkipButton.apply {
                 isVisible = turnVisible
-
                 if (usableLinks == 0) {
                     setText(R.string.skip_loading)
                 } else {
@@ -2564,8 +2129,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
             safe {
                 if (!isPlayerActive.get() && viewModel.state.links.any { link ->
-                        getLinkPriority(currentQualityProfile, link.first) >=
-                                QualityDataHelper.AUTO_SKIP_PRIORITY
+                        getLinkPriority(currentQualityProfile, link.first) >= QualityDataHelper.AUTO_SKIP_PRIORITY
                     }
                 ) {
                     startPlayer()
