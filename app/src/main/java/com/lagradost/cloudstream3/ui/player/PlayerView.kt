@@ -140,6 +140,8 @@ class PlayerView @JvmOverloads constructor(
         fun onHoldSpeedUp(show: Boolean) {}
         /** Called during brightness swipe with the current extra-brightness alpha (0–1). */
         fun onBrightnessExtra(alpha: Float) {}
+        /** Called when the user requests DLNA casting from the player UI. */
+        fun onCastDlna() {}
 
         /** Touch event callbacks */
 
@@ -165,6 +167,10 @@ class PlayerView @JvmOverloads constructor(
     }
 
     var callbacks: Callbacks? = null
+
+    fun triggerDlnaCast() {
+        callbacks?.onCastDlna()
+    }
 
     /** Player state */
 
@@ -294,7 +300,7 @@ class PlayerView @JvmOverloads constructor(
 
             /** Hide the previewFrameLayout on TV to make the skip op button not float,
              * as previewFrameLayout is normally invisible */
-            if(isLayout(TV)) {
+            if (isLayout(TV)) {
                 previewFrameLayout?.isVisible = false
             }
 
@@ -393,7 +399,7 @@ class PlayerView @JvmOverloads constructor(
                     player.handleEvent(CSPlayerEvent.PlayPauseToggle, PlayerEventSource.UI)
                 }
             }
-            playerRew?.setOnClickListener  {
+            playerRew?.setOnClickListener {
                 callbacks?.onPlayerInteraction()
                 scheduleAutoHide()
                 gestureHelper.rewind()
